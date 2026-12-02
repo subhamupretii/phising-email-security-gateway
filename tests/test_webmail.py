@@ -1,3 +1,4 @@
+import smtplib
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -139,7 +140,7 @@ def test_compose_submits_as_signed_in_user(client, webmail_db):
             follow_redirects=False,
         )
     assert response.status_code == 302
-    mock_smtp.assert_called_with("127.0.0.1", 1025, timeout=5)
+    mock_smtp.assert_called_with("127.0.0.1", 1025, timeout=10)
     sent = mock_instance.send_message.call_args[0][0]
     assert sent["From"] == "user1@lab.local"
     assert sent["To"] == "user2@lab.local"
@@ -308,3 +309,64 @@ def test_store_incoming_splits_recipients(webmail_db):
     assert all(row["is_read"] == 0 for row in rows)
     assert rows[0]["subject"] == "Allowed mail"
     assert rows[0]["sender"] == "user1@lab.local"
+
+
+def test_compose_gateway_550_rejection_shows_alert_and_preserves_draft(client, webmail_db):
+    _login(client, "user1@lab.local")
+    smtp_err = smtplib.SMTPDataError(
+        550,
+        b"5.7.1 Message blocked by Security Gateway (Score: 88/100). Reasons: Suspicious IP-based URL detected; SPF authentication failed for sender domain",
+    )
+    with patch("services.webmail.app.smtplib.SMTP") as mock_smtp:
+        mock_instance = MagicMock()
+        mock_instance.send_message.side_effect = smtp_err
+        mock_smtp.return_value.__enter__.return_value = mock_instance
+
+        res = client.post(
+            "/compose",
+            data={
+                "recipient": "user2@lab.local",
+                "subject": "Urgent Password Check",
+                "body": "Visit http://192.168.1.50/login immediately",
+            },
+        )
+
+    assert res.status_code == 422
+    assert b"Delivery Blocked / Rejected by Security Gateway" in res.data
+    assert b"Suspicious IP-based URL detected" in res.data
+    assert b"SPF authentication failed for sender domain" in res.data
+    # Preserves draft fields so sender can review
+    assert b"Urgent Password Check" in res.data
+    assert b"http://192.168.1.50/login" in res.data
+
+    # Rejected email must NOT be stored as delivered in Sent
+    with get_db(webmail_db) as conn:
+        sent_count = conn.execute("SELECT COUNT(*) FROM inbox WHERE folder = 'sent'").fetchone()[0]
+    assert sent_count == 0
+
+
+def test_compose_gateway_recipients_refused_shows_alert(client, webmail_db):
+    _login(client, "user1@lab.local")
+    refused_err = smtplib.SMTPRecipientsRefused(
+        {"bob@unverified-external.test": (550, b"5.1.2 Recipient domain has no valid DNS MX record")}
+    )
+    with patch("services.webmail.app.smtplib.SMTP") as mock_smtp:
+        mock_instance = MagicMock()
+        mock_instance.send_message.side_effect = refused_err
+        mock_smtp.return_value.__enter__.return_value = mock_instance
+
+        res = client.post(
+            "/compose",
+            data={
+                "recipient": "bob@unverified-external.test",
+                "subject": "MX Check",
+                "body": "Hello",
+            },
+        )
+
+    assert res.status_code == 422
+    assert b"Delivery Blocked / Rejected by Security Gateway" in res.data
+    assert b"Recipient domain has no valid DNS MX record" in res.data
+    with get_db(webmail_db) as conn:
+        sent_count = conn.execute("SELECT COUNT(*) FROM inbox WHERE folder = 'sent'").fetchone()[0]
+    assert sent_count == 0

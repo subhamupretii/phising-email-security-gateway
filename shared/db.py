@@ -19,10 +19,12 @@ def get_db(db_path: str = DB_PATH, timeout: float = 15.0) -> Generator[sqlite3.C
     """
     conn = sqlite3.connect(db_path, timeout=timeout)
     conn.row_factory = sqlite3.Row
-    # Enable WAL mode for concurrent reads+writes without locking
+    # Enable WAL mode for concurrent reads+writes without locking.
+    # busy_timeout must match the connect timeout; a larger PRAGMA would
+    # override it and let a locked database stall the SMTP handler.
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
-    conn.execute("PRAGMA busy_timeout=15000;")
+    conn.execute(f"PRAGMA busy_timeout={int(timeout * 1000)};")
     try:
         yield conn
         conn.commit()
@@ -67,7 +69,11 @@ def init_gateway_db(db_path: str = DB_PATH) -> None:
                 is_deleted INTEGER DEFAULT 0,
                 deleted_at TEXT DEFAULT NULL,
                 verification_status TEXT DEFAULT 'UNVERIFIED',
-                last_verified_at TEXT DEFAULT NULL
+                last_verified_at TEXT DEFAULT NULL,
+                reasons TEXT DEFAULT '[]',
+                spf_status TEXT DEFAULT 'NONE',
+                dmarc_status TEXT DEFAULT 'NONE',
+                mx_target TEXT DEFAULT ''
             )
         """)
 
@@ -80,6 +86,10 @@ def init_gateway_db(db_path: str = DB_PATH) -> None:
             ("deleted_at", "TEXT DEFAULT NULL"),
             ("verification_status", "TEXT DEFAULT 'UNVERIFIED'"),
             ("last_verified_at", "TEXT DEFAULT NULL"),
+            ("reasons", "TEXT DEFAULT '[]'"),
+            ("spf_status", "TEXT DEFAULT 'NONE'"),
+            ("dmarc_status", "TEXT DEFAULT 'NONE'"),
+            ("mx_target", "TEXT DEFAULT ''"),
         ]:
             try:
                 cursor.execute(f"ALTER TABLE messages ADD COLUMN {col_def[0]} {col_def[1]}")
@@ -104,7 +114,11 @@ def init_gateway_db(db_path: str = DB_PATH) -> None:
                 is_deleted INTEGER DEFAULT 0,
                 deleted_at TEXT DEFAULT NULL,
                 verification_status TEXT DEFAULT 'UNVERIFIED',
-                last_verified_at TEXT DEFAULT NULL
+                last_verified_at TEXT DEFAULT NULL,
+                reasons TEXT DEFAULT '[]',
+                spf_status TEXT DEFAULT 'NONE',
+                dmarc_status TEXT DEFAULT 'NONE',
+                mx_target TEXT DEFAULT ''
             )
         """)
         for col_def in [
@@ -115,6 +129,10 @@ def init_gateway_db(db_path: str = DB_PATH) -> None:
             ("deleted_at", "TEXT DEFAULT NULL"),
             ("verification_status", "TEXT DEFAULT 'UNVERIFIED'"),
             ("last_verified_at", "TEXT DEFAULT NULL"),
+            ("reasons", "TEXT DEFAULT '[]'"),
+            ("spf_status", "TEXT DEFAULT 'NONE'"),
+            ("dmarc_status", "TEXT DEFAULT 'NONE'"),
+            ("mx_target", "TEXT DEFAULT ''"),
         ]:
             try:
                 cursor.execute(f"ALTER TABLE logs ADD COLUMN {col_def[0]} {col_def[1]}")

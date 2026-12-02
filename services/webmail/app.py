@@ -8,12 +8,18 @@ recipient.
 
 from __future__ import annotations
 
+import os
+import sys
+
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
 import datetime
 import logging
-import os
 import re
 import smtplib
-import sys
+import traceback
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
@@ -68,9 +74,12 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 class WebmailUser(UserMixin):
     """Flask-Login user bound to a webmail mailbox address."""
 
-    def __init__(self, user_id: int, email: str) -> None:
+    def __init__(self, user_id: int | str, email: str) -> None:
         self.id = str(user_id)
         self.email = email
+
+    def get_id(self) -> str:
+        return str(self.id)
 
 
 def normalize_email(value: str) -> str:
@@ -80,6 +89,34 @@ def normalize_email(value: str) -> str:
     if "<" in candidate and ">" in candidate:
         candidate = candidate.split("<", 1)[1].split(">", 1)[0].strip().lower()
     return candidate
+
+
+def _decode_smtp_error(err: object) -> str:
+    """Safely decode SMTP error payloads (bytes or str) into a clean string."""
+    if isinstance(err, bytes):
+        return err.decode("utf-8", errors="replace").strip()
+    return str(err or "").strip()
+
+
+def _parse_smtp_rejection(smtp_code: int, raw_error: object) -> dict:
+    """Parse an RFC 5321 gateway rejection string into summary and reason bullets."""
+    decoded = _decode_smtp_error(raw_error)
+    summary = decoded
+    reasons: list[str] = []
+
+    if "Reasons:" in decoded:
+        summary_part, reasons_part = decoded.split("Reasons:", 1)
+        summary = summary_part.strip().rstrip(".")
+        reasons = [r.strip() for r in reasons_part.split(";") if r.strip()]
+    elif decoded:
+        reasons = [decoded]
+
+    return {
+        "code": smtp_code,
+        "raw_message": decoded,
+        "summary": summary or "Message rejected by Security Gateway.",
+        "reasons": reasons,
+    }
 
 
 def extract_body(raw_bytes: bytes) -> tuple[str, str, str, str, float, int]:
@@ -223,8 +260,12 @@ def create_webmail_app(
 ) -> Flask:
     """Create the Flask webmail application. Does not bind the SMTP port."""
     app = Flask(__name__, template_folder="templates", static_folder="static")
-    app.config["SECRET_KEY"] = "lab-webmail-fixed-session-key-2026"
-    app.config["PERMANENT_SESSION_LIFETIME"] = datetime.timedelta(days=7)
+    app.config["SECRET_KEY"] = "webmail-client-fixed-secret-2026"
+    app.config["SESSION_COOKIE_NAME"] = "webmail_client_session"
+    app.config["REMEMBER_COOKIE_NAME"] = "webmail_client_remember"
+    app.config["PERMANENT_SESSION_LIFETIME"] = datetime.timedelta(days=30)
+    app.config["REMEMBER_COOKIE_DURATION"] = datetime.timedelta(days=30)
+    app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
     app.config["SESSION_PERMANENT"] = True
     app.config["DB_PATH"] = db_path
     app.config["GATEWAY_HOST"] = gateway_host
@@ -401,18 +442,52 @@ def create_webmail_app(
         message["Subject"] = subject or "(No Subject)"
         message.set_content(body)
 
-        gateway_host = app.config["GATEWAY_HOST"]
-        gateway_port = app.config["GATEWAY_PORT"]
+        gateway_host = "127.0.0.1"
+        gateway_port = 1025
         try:
-            with smtplib.SMTP(gateway_host, gateway_port, timeout=5) as client:
-                client.send_message(message)
-        except Exception as exc:
-            logger.warning("SMTP submit to gateway failed: %s", exc)
+            with smtplib.SMTP("127.0.0.1", 1025, timeout=10) as smtp:
+                smtp.send_message(message)
+        except smtplib.SMTPDataError as e:
+            reason = e.smtp_error.decode(errors="ignore")
+            rejection = _parse_smtp_rejection(e.smtp_code, reason)
+            logger.warning("Gateway rejected message from %s to %s: %s", sender_email, recipient, reason)
+            flash(f"Delivery Blocked by Security Gateway: {reason}", "error")
+            return render_template(
+                "compose.html",
+                recipient=recipient,
+                subject=subject,
+                body=body,
+                rejection=rejection,
+            ), 422
+        except smtplib.SMTPRecipientsRefused as exc:
+            refused_parts: list[str] = []
+            first_code = 550
+            for rcpt_addr, (code, err_bytes) in (exc.recipients or {}).items():
+                first_code = code
+                refused_parts.append(f"{rcpt_addr}: {_decode_smtp_error(err_bytes)}")
+            rejection = _parse_smtp_rejection(first_code, "; ".join(refused_parts) or "Recipient refused")
+            logger.warning("Gateway refused recipient(s) for %s: %s", sender_email, rejection["raw_message"])
+            flash(f"Delivery Blocked by Security Gateway: {rejection['summary']}", "error")
+            return render_template(
+                "compose.html",
+                recipient=recipient,
+                subject=subject,
+                body=body,
+                rejection=rejection,
+            ), 422
+        except ConnectionRefusedError as e:
+            logger.warning("SMTP connect to gateway %s:%s failed: %s", gateway_host, gateway_port, e)
             flash(
                 f"Could not reach the gateway at {gateway_host}:{gateway_port}. "
                 "Start the threat gateway on port 1025 and try again.",
                 "error",
             )
+            return render_template(
+                "compose.html", recipient=recipient, subject=subject, body=body
+            ), 502
+        except Exception as e:
+            print(traceback.format_exc())
+            flash(f"Send failed ({type(e).__name__}): {e}", "error")
             return render_template(
                 "compose.html", recipient=recipient, subject=subject, body=body
             ), 502

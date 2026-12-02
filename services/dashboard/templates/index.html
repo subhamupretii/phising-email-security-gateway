@@ -136,27 +136,27 @@
 
         <!-- Table Content -->
         <div class="overflow-x-auto">
-            <table class="w-full text-left border-collapse" id="auditTable">
+            <table class="table-fixed w-full text-left border-collapse" id="auditTable">
                 <thead>
                     <tr class="bg-slate-100/70 border-b border-slate-200 text-[11px] font-bold text-slate-600 uppercase tracking-wider">
-                        <th class="py-3 px-4">ID</th>
-                        <th class="py-3 px-4">Received (UTC)</th>
-                        <th class="py-3 px-4">Sender</th>
-                        <th class="py-3 px-4">Subject</th>
-                        <th class="py-3 px-4">Verdict</th>
-                        <th class="py-3 px-4">Threat Score</th>
-                        <th class="py-3 px-4">AI Score</th>
-                        <th class="py-3 px-4">SHA-256 Hash</th>
-                        <th class="py-3 px-4 text-right">Actions</th>
+                        <th class="py-3 px-4 w-12">ID</th>
+                        <th class="py-3 px-4 w-36">Received (UTC)</th>
+                        <th class="py-3 px-4 w-36">Sender</th>
+                        <th class="py-3 px-4 w-44">Subject</th>
+                        <th class="py-3 px-4 w-24">Verdict</th>
+                        <th class="py-3 px-4 w-24">Threat Score</th>
+                        <th class="py-3 px-4 w-28">AI Score</th>
+                        <th class="py-3 px-4 w-36">SHA-256 Hash</th>
+                        <th class="py-3 px-4 w-20 text-right">Actions</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100 text-xs">
                     {% for msg in messages %}
-                    <tr class="hover:bg-slate-50/80 transition duration-100 audit-row" data-verdict="{{ msg.decision }}">
+                    <tr class="hover:bg-slate-50/80 transition duration-100 audit-row cursor-pointer" data-verdict="{{ msg.decision }}" data-log-id="{{ msg.id }}">
                         <td class="py-3 px-4 font-mono font-semibold text-slate-900">#{{ msg.id }}</td>
-                        <td class="py-3 px-4 text-slate-600 whitespace-nowrap">{{ msg.timestamp }}</td>
-                        <td class="py-3 px-4 font-medium text-slate-900 max-w-[180px] truncate" title="{{ msg.sender }}">{{ msg.sender }}</td>
-                        <td class="py-3 px-4 text-slate-800 max-w-[220px] truncate" title="{{ msg.subject }}">{{ msg.subject }}</td>
+                        <td class="py-3 px-4 text-slate-600 whitespace-nowrap text-xs pr-4" title="{{ msg.timestamp }}">{{ msg.timestamp[:10] if msg.timestamp else '' }}</td>
+                        <td class="py-3 px-4 font-medium text-slate-900 truncate max-w-[200px]" title="{{ msg.sender }}">{{ msg.sender }}</td>
+                        <td class="py-3 px-4 text-slate-800 truncate" title="{{ msg.subject }}">{{ msg.subject }}</td>
                         <td class="py-3 px-4 whitespace-nowrap">
                             {% if msg.decision == 'ALLOW' %}
                                 <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 uppercase">ALLOW</span>
@@ -193,7 +193,7 @@
                                             ⚠ Tampered
                                         </span>
                                     {% else %}
-                                        <button type="button" onclick="verifyIntegrity({{ msg.id }})" id="verify-btn-{{ msg.id }}" class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 transition">
+                                        <button type="button" onclick="verifyIntegrity({{ msg.id }}); event.stopPropagation()" id="verify-btn-{{ msg.id }}" class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 transition">
                                             Verify Integrity
                                         </button>
                                     {% endif %}
@@ -275,6 +275,13 @@
             activeOpenDropdown.classList.add('hidden');
             activeOpenDropdown = null;
         }
+    });
+
+    // Clickable row → open Forensic Inspection Modal
+    document.querySelector('#auditTable tbody').addEventListener('click', function(e) {
+        if (e.target.closest('button, a, .action-dropdown')) return;
+        const row = e.target.closest('tr[data-log-id]');
+        if (row) openInspectModal(row.dataset.logId);
     });
 
     // Soft Delete single case
@@ -524,19 +531,20 @@
 
         const hashShort = (data.sha256_hash || '').substring(0, 12);
         const tr = document.createElement('tr');
-        tr.className = 'hover:bg-slate-50/80 transition duration-100 audit-row animate-pulse';
+        tr.className = 'hover:bg-slate-50/80 transition duration-100 audit-row cursor-pointer animate-pulse';
         tr.setAttribute('data-verdict', data.decision || '');
+        tr.setAttribute('data-log-id', data.id);
         const aiScore = (data.ai_score !== undefined && data.ai_score !== null) ? data.ai_score : 0;
         const vStatus = data.verification_status || 'UNVERIFIED';
         const verifyCell = vStatus === 'VERIFIED'
             ? `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 shadow-sm">✓ Verified</span>`
             : vStatus === 'TAMPERED'
             ? `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300 shadow-sm animate-pulse">⚠ Tampered</span>`
-            : `<button type="button" onclick="verifyIntegrity(${data.id})" id="verify-btn-${data.id}" class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 transition">Verify Integrity</button>`;
+            : `<button type="button" onclick="verifyIntegrity(${data.id}); event.stopPropagation()" id="verify-btn-${data.id}" class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 transition">Verify Integrity</button>`;
         tr.innerHTML = `
             <td class="py-3 px-4 font-mono font-semibold text-slate-900">#${data.id}</td>
-            <td class="py-3 px-4 text-slate-600 whitespace-nowrap">${data.timestamp || ''}</td>
-            <td class="py-3 px-4 font-medium text-slate-900 max-w-[180px] truncate" title="${data.sender || ''}">${data.sender || ''}</td>
+            <td class="py-3 px-4 text-slate-600 whitespace-nowrap text-xs pr-4" title="${data.timestamp || ''}">${(data.timestamp || '').slice(0, 10)}</td>
+            <td class="py-3 px-4 font-medium text-slate-900 truncate max-w-[200px]" title="${data.sender || ''}">${data.sender || ''}</td>
             <td class="py-3 px-4 text-slate-800 max-w-[220px] truncate" title="${data.subject || ''}">${data.subject || ''}</td>
             <td class="py-3 px-4 whitespace-nowrap">${buildVerdictBadge(data.decision || data.verdict)}</td>
             <td class="py-3 px-4 whitespace-nowrap">${buildScoreBadge(data.threat_score !== undefined ? data.threat_score : (data.score || 0))}</td>

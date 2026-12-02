@@ -58,7 +58,7 @@
                 </thead>
                 <tbody class="divide-y divide-slate-100 text-xs">
                     {% for c in cases %}
-                    <tr class="hover:bg-slate-50/80 transition duration-100" id="row-{{ c.id }}">
+                    <tr class="hover:bg-slate-50/80 transition duration-100 cursor-pointer" id="row-{{ c.id }}" data-log-id="{{ c.id }}">
                         <td class="py-3 px-4 font-mono font-semibold text-slate-900">#{{ c.id }}</td>
                         <td class="py-3 px-4 text-slate-600 whitespace-nowrap">{{ c.timestamp[:19]|replace('T', ' ') }}</td>
                         <td class="py-3 px-4 font-medium text-slate-900 max-w-[150px] truncate" title="{{ c.sender }}">{{ c.sender }}</td>
@@ -116,5 +116,12 @@ function restoreCase(logId) {
         })
         .catch(err => alert("Error restoring case: " + err));
 }
+
+// Clickable row → open Forensic Inspection Modal
+document.querySelector('#deletedTable tbody').addEventListener('click', function(e) {
+    if (e.target.closest('button, a')) return;
+    const row = e.target.closest('tr[data-log-id]');
+    if (row) openInspectModal(row.dataset.logId);
+});
 </script>
 {% endblock %}

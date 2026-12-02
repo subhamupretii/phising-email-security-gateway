@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import os
+import sys
+
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
 import email
 from email.message import EmailMessage
 import logging
-import os
 import smtplib
-import sys
 from typing import Optional
 from flask import (
     Flask,

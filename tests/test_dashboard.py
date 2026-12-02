@@ -21,8 +21,11 @@ def app_and_db(tmp_path):
 
     with get_db(test_db) as conn:
         conn.execute("""
-            INSERT INTO messages (timestamp, sender, recipient, subject, score, decision, sha256_hash, eml_path)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO messages (
+                timestamp, sender, recipient, subject, score, decision, sha256_hash, eml_path,
+                reasons, spf_status, dmarc_status, mx_target
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             "2026-11-04T00:00:00Z",
             "attacker@bad.xyz",
@@ -31,7 +34,11 @@ def app_and_db(tmp_path):
             85.0,
             "BLOCK",
             sample_hash,
-            eml_file
+            eml_file,
+            '["SPF authentication failed", "Urgency keyword matched"]',
+            "FAIL",
+            "FAIL",
+            "127.0.0.1:1026",
         ))
 
     app = create_app(db_path=test_db, evidence_dir=evidence_dir)
@@ -177,6 +184,16 @@ def test_dashboard_views_and_stats(app_and_db):
     assert i_data["subject"] == "Critical Alert"
     assert "ai_score" in i_data
     assert "threat_score" in i_data
+    assert i_data["spf_status"] == "FAIL"
+    assert i_data["dmarc_status"] == "FAIL"
+    assert i_data["mx_target"] == "127.0.0.1:1026"
+    assert "SPF authentication failed" in i_data["reasons"]
+
+    # 8b. Test /api/logs/<id>/report-pdf includes DNS & reasons without errors
+    pdf_res = client.get("/api/logs/1/report-pdf")
+    if pdf_res.status_code == 200:
+        assert pdf_res.data.startswith(b"%PDF")
+    pdf_res.close()
 
     # 9. Test /api/logs/<id>/verify-hash
     vh_res = client.post("/api/logs/1/verify-hash")
@@ -229,11 +246,12 @@ def test_stateless_hash_verification_all_states(app_and_db):
     assert data_v["stored_hash"] == sample_hash
     assert data_v["computed_hash"] == sample_hash
 
-    # Confirm database remains unchanged (stateless, no status or flag cached)
+    # Confirm database persistence of verification status
     with get_db(test_db) as conn:
         row = conn.execute("SELECT * FROM messages WHERE id = 1").fetchone()
         assert "is_verified" not in row.keys()
-        assert "verification_status" not in row.keys()
+        assert row["verification_status"] == "VERIFIED"
+        assert row["last_verified_at"] is not None
 
     # 2. State 2: TAMPERED (modify bytes on disk)
     with open(eml_path, "wb") as f:

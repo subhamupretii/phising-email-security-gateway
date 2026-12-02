@@ -53,6 +53,25 @@
                 </div>
             </div>
 
+            <!-- DNS Authentication & Triggered Detection Reasons -->
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div class="p-4 bg-white border border-slate-200 rounded-xl space-y-2.5">
+                    <span class="block font-bold text-slate-800 text-xs uppercase tracking-wider">DNS Verification (MX / SPF / DMARC)</span>
+                    <div class="flex flex-wrap gap-2" id="modalDnsBadges">
+                        <span id="modalMxBadge" class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">MX: -</span>
+                        <span id="modalSpfBadge" class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">SPF: -</span>
+                        <span id="modalDmarcBadge" class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">DMARC: -</span>
+                    </div>
+                    <p class="text-[11px] text-slate-500">Resolved MX Target: <code id="modalMxTarget" class="font-mono text-slate-800">-</code></p>
+                </div>
+                <div class="p-4 bg-white border border-slate-200 rounded-xl space-y-2">
+                    <span class="block font-bold text-slate-800 text-xs uppercase tracking-wider">Triggered Detection Reasons</span>
+                    <ul id="modalReasonsList" class="list-disc list-inside space-y-1 text-[11px] text-slate-700 max-h-28 overflow-y-auto">
+                        <li>Loading...</li>
+                    </ul>
+                </div>
+            </div>
+
             <!-- Cryptographic Integrity Section -->
             <div class="p-4 bg-white border border-slate-200 rounded-xl space-y-2.5">
                 <div class="flex items-center justify-between">
@@ -142,6 +161,52 @@ function openInspectModal(logId) {
             document.getElementById('modalSubject').textContent = data.subject || '(No Subject)';
             document.getElementById('modalStoredHash').textContent = data.sha256_hash || '(None)';
             document.getElementById('modalAiScore').textContent = `AI Confidence: ${data.ai_score || 0}%`;
+
+            // Render DNS Verification Badges (MX, SPF, DMARC)
+            const mxTarget = (data.mx_target || '').trim();
+            const mxBadge = document.getElementById('modalMxBadge');
+            const mxTargetEl = document.getElementById('modalMxTarget');
+            const hasMx = mxTarget && mxTarget.toUpperCase() !== 'NONE';
+            mxTargetEl.textContent = mxTarget || 'NONE';
+            if (hasMx) {
+                mxBadge.textContent = 'MX: VALID';
+                mxBadge.className = 'inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200';
+            } else {
+                mxBadge.textContent = 'MX: MISSING';
+                mxBadge.className = 'inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200';
+            }
+
+            const renderAuthBadge = (elId, label, val) => {
+                const el = document.getElementById(elId);
+                const status = (val || 'NONE').toUpperCase();
+                el.textContent = `${label}: ${status}`;
+                if (status === 'PASS') {
+                    el.className = 'inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200';
+                } else if (status === 'FAIL') {
+                    el.className = 'inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200';
+                } else {
+                    el.className = 'inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-100 text-slate-600 border border-slate-200';
+                }
+            };
+            renderAuthBadge('modalSpfBadge', 'SPF', data.spf_status);
+            renderAuthBadge('modalDmarcBadge', 'DMARC', data.dmarc_status);
+
+            // Render Triggered Detection Reasons safely using textContent
+            const reasonsList = document.getElementById('modalReasonsList');
+            reasonsList.innerHTML = '';
+            const reasons = Array.isArray(data.reasons) ? data.reasons : [];
+            if (reasons.length === 0) {
+                const li = document.createElement('li');
+                li.className = 'text-slate-500';
+                li.textContent = 'No threat indicators or rejection reasons recorded.';
+                reasonsList.appendChild(li);
+            } else {
+                reasons.forEach(reason => {
+                    const li = document.createElement('li');
+                    li.textContent = reason;
+                    reasonsList.appendChild(li);
+                });
+            }
 
             // Show saved verification status if previously verified
             const verifyBanner = document.getElementById('modalVerifyBanner');

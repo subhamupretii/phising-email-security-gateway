@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+import os
+import sys
+
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
 import email
 import io
+import json
 from datetime import datetime, timedelta, timezone
 from email import policy
 import hashlib
-import os
-import sys
 from typing import Optional
 from flask import (
     Flask,
@@ -50,6 +56,40 @@ except ImportError:
 _socketio_instance = None
 
 
+def _col(row, key: str, default=None):
+    """Safely read an optional column from sqlite3.Row."""
+    try:
+        if row is not None and key in row.keys():
+            val = row[key]
+            return val if val is not None else default
+    except Exception:
+        pass
+    return default
+
+
+def _parse_reasons(raw_reasons) -> list[str]:
+    """Parse stored detection reasons from JSON array string or plain text."""
+    if not raw_reasons:
+        return []
+    if isinstance(raw_reasons, list):
+        return [str(r).strip() for r in raw_reasons if str(r).strip()]
+    text = str(raw_reasons).strip()
+    if not text:
+        return []
+    try:
+        loaded = json.loads(text)
+        if isinstance(loaded, list):
+            return [str(r).strip() for r in loaded if str(r).strip()]
+    except Exception:
+        pass
+    return [part.strip() for part in text.split(";") if part.strip()]
+
+
+def _pdf_safe(value: object) -> str:
+    """Sanitize dynamic text so built-in FPDF Helvetica/Courier fonts never fail."""
+    return str(value if value is not None else "").encode("latin-1", "replace").decode("latin-1")
+
+
 def _resolve_eml_path(eml_path: str | None, evidence_dir: str = EVIDENCE_DIR) -> str | None:
     """Resolve an eml_path robustly across legacy paths and platforms."""
     if not eml_path:
@@ -86,14 +126,14 @@ def create_app(db_path: str = DB_PATH, evidence_dir: str = EVIDENCE_DIR) -> Flas
         template_folder="templates",
         static_folder="static",
     )
-    app.config["SECRET_KEY"] = SECRET_KEY
-    app.config["DB_PATH"] = db_path
-    app.config["EVIDENCE_DIR"] = evidence_dir
-
-    # Persistent session configuration for admin login
+    app.config["SECRET_KEY"] = "gateway-portal-fixed-secret-2026"
+    app.config["SESSION_COOKIE_NAME"] = "gateway_portal_session"
+    app.config["REMEMBER_COOKIE_NAME"] = "gateway_portal_remember"
     app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=30)
     app.config["REMEMBER_COOKIE_DURATION"] = timedelta(days=30)
     app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+    app.config["DB_PATH"] = db_path
+    app.config["EVIDENCE_DIR"] = evidence_dir
 
     # Initialize authentication & session management
     init_auth(app, db_path=db_path)
@@ -291,6 +331,10 @@ def create_app(db_path: str = DB_PATH, evidence_dir: str = EVIDENCE_DIR) -> Flas
         ai_score = int(msg["ai_score"] if msg["ai_score"] is not None else 0)
         # Calculate approximate heuristic component if not explicitly separated
         heuristic_score = threat_score
+        reasons = _parse_reasons(_col(msg, "reasons"))
+        spf_status = str(_col(msg, "spf_status", "NONE") or "NONE").upper()
+        dmarc_status = str(_col(msg, "dmarc_status", "NONE") or "NONE").upper()
+        mx_target = str(_col(msg, "mx_target", "") or "")
 
         return jsonify({
             "id": msg["id"],
@@ -308,6 +352,10 @@ def create_app(db_path: str = DB_PATH, evidence_dir: str = EVIDENCE_DIR) -> Flas
             "eml_path": eml_path or "",
             "verification_status": msg["verification_status"] or "UNVERIFIED",
             "last_verified_at": msg["last_verified_at"],
+            "reasons": reasons,
+            "spf_status": spf_status,
+            "dmarc_status": dmarc_status,
+            "mx_target": mx_target,
             "headers": headers_dict,
             "raw_content": raw_body,
         }), 200
@@ -407,6 +455,10 @@ def create_app(db_path: str = DB_PATH, evidence_dir: str = EVIDENCE_DIR) -> Flas
             msg=msg,
             raw_content=raw_content,
             headers=headers_dict,
+            reasons=_parse_reasons(_col(msg, "reasons")),
+            spf_status=str(_col(msg, "spf_status", "NONE") or "NONE").upper(),
+            dmarc_status=str(_col(msg, "dmarc_status", "NONE") or "NONE").upper(),
+            mx_target=str(_col(msg, "mx_target", "") or ""),
         )
 
     @app.route("/verify/<int:msg_id>")
@@ -600,6 +652,10 @@ def create_app(db_path: str = DB_PATH, evidence_dir: str = EVIDENCE_DIR) -> Flas
         ai_score = int(msg["ai_score"] if msg["ai_score"] is not None else 0)
         threat_score = int(msg["threat_score"] if msg["threat_score"] is not None else msg["score"])
         verdict = (msg["verdict"] or msg["decision"] or "ALLOW").upper()
+        reasons = _parse_reasons(_col(msg, "reasons"))
+        spf_status = str(_col(msg, "spf_status", "NONE") or "NONE").upper()
+        dmarc_status = str(_col(msg, "dmarc_status", "NONE") or "NONE").upper()
+        mx_target = str(_col(msg, "mx_target", "") or "N/A")
 
         # Build PDF
         pdf = FPDF()
@@ -636,7 +692,7 @@ def create_app(db_path: str = DB_PATH, evidence_dir: str = EVIDENCE_DIR) -> Flas
         pdf.cell(60, 6, f"Integrity Status: {label}", ln=False)
         pdf.set_font("Helvetica", "", 9)
         pdf.set_text_color(71, 85, 105)
-        pdf.cell(0, 6, f"Last Verified At: {last_verified}", ln=True)
+        pdf.cell(0, 6, f"Last Verified At: {_pdf_safe(last_verified)}", ln=True)
         pdf.set_xy(18, banner_y + 11)
         pdf.cell(0, 6, f"Stored SHA-256: {stored_hash[:32]}..." if stored_hash else "Stored SHA-256: (none)", ln=True)
         pdf.cell(0, 6, f"Live Disk Hash : {live_hash[:32]}..." if live_hash != "FILE_MISSING" else "Live Disk Hash : FILE_MISSING", ln=True)
@@ -663,7 +719,7 @@ def create_app(db_path: str = DB_PATH, evidence_dir: str = EVIDENCE_DIR) -> Flas
             pdf.cell(55, 7, label_text, border=0)
             pdf.set_font("Helvetica", "", 9)
             pdf.set_text_color(30, 41, 59)
-            pdf.multi_cell(0, 7, str(value), border=0)
+            pdf.multi_cell(0, 7, _pdf_safe(value), border=0)
             pdf.ln(1)
         pdf.ln(4)
 
@@ -695,6 +751,44 @@ def create_app(db_path: str = DB_PATH, evidence_dir: str = EVIDENCE_DIR) -> Flas
         pdf.set_font("Helvetica", "B", 10)
         pdf.set_text_color(*v_rgb)
         pdf.cell(0, 7, verdict, ln=True)
+        pdf.ln(4)
+
+        # --- DNS Verification & Authentication ---
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.set_text_color(15, 23, 42)
+        pdf.cell(0, 8, "DNS Verification (MX, SPF, DMARC)", ln=True)
+        for dns_label, dns_val in [
+            ("Recipient MX Target:", mx_target),
+            ("Sender SPF Status:", spf_status),
+            ("Sender DMARC Status:", dmarc_status),
+        ]:
+            pdf.set_font("Helvetica", "", 10)
+            pdf.set_text_color(51, 65, 85)
+            pdf.cell(60, 7, dns_label, border=0)
+            pdf.set_font("Helvetica", "B", 10)
+            if dns_val in ("FAIL", "NONE", "MISSING") and dns_label != "Recipient MX Target:":
+                if dns_val == "FAIL":
+                    pdf.set_text_color(225, 29, 72)
+                else:
+                    pdf.set_text_color(71, 85, 105)
+            elif dns_val in ("PASS",) or (dns_label == "Recipient MX Target:" and dns_val not in ("NONE", "N/A", "")):
+                pdf.set_text_color(5, 150, 105)
+            else:
+                pdf.set_text_color(225, 29, 72)
+            pdf.cell(0, 7, _pdf_safe(dns_val), ln=True)
+        pdf.ln(4)
+
+        # --- Triggered Detection Reasons ---
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.set_text_color(15, 23, 42)
+        pdf.cell(0, 8, "Triggered Detection Reasons", ln=True)
+        pdf.set_font("Helvetica", "", 9)
+        pdf.set_text_color(30, 41, 59)
+        if reasons:
+            for idx, r in enumerate(reasons, start=1):
+                pdf.multi_cell(0, 5.5, _pdf_safe(f"{idx}. {r}"), ln=True)
+        else:
+            pdf.multi_cell(0, 5.5, "No threat indicators or rejection reasons recorded.", ln=True)
         pdf.ln(4)
 
         # --- Cryptographic Chain of Custody ---
@@ -749,7 +843,7 @@ def run_dashboard(
     print(f"[*] Starting Web Security Dashboard on http://{host}:{port} ...")
 
     if HAS_SOCKETIO and _socketio_instance is not None:
-        print("[*] Flask-SocketIO enabled — real-time WebSocket push active")
+        print("[*] Flask-SocketIO enabled - real-time WebSocket push active")
         try:
             _socketio_instance.run(
                 app,
@@ -763,7 +857,7 @@ def run_dashboard(
             print(f"[!] SocketIO server failed to start: {e}. Falling back to standard Flask.")
             app.run(host=host, port=port, debug=False, use_reloader=False, threaded=True)
     else:
-        print("[*] Flask-SocketIO not installed — falling back to standard Flask server")
+        print("[*] Flask-SocketIO not installed - falling back to standard Flask server")
         app.run(host=host, port=port, debug=False, use_reloader=False, threaded=True)
 
 

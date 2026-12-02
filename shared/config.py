@@ -6,8 +6,9 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.path.join(BASE_DIR, "gateway.db")
 RECEIVER_DB_PATH = os.path.join(BASE_DIR, "receiver_inbox.db")
 EVIDENCE_DIR = os.path.join(BASE_DIR, "evidence")
+DNS_ZONES_PATH = os.path.join(BASE_DIR, "data", "dns_zones.json")
 
-SECRET_KEY = os.getenv("SECRET_KEY", "gateway-soc-admin-fixed-secret-2026")
+SECRET_KEY = os.getenv("SECRET_KEY", "windows-sec-lab-key-2026")
 
 # Webmail database (multi-user mailbox store)
 WEBMAIL_DB_PATH = os.path.join(BASE_DIR, "webmail.db")

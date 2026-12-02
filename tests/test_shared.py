@@ -67,7 +67,8 @@ def test_init_gateway_db(tmp_path):
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(messages)").fetchall()]
         expected_cols = [
             "id", "timestamp", "sender", "recipient", "subject",
-            "score", "decision", "sha256_hash", "eml_path"
+            "score", "decision", "sha256_hash", "eml_path",
+            "reasons", "spf_status", "dmarc_status", "mx_target",
         ]
         for col in expected_cols:
             assert col in cols, f"Missing column {col} in messages table"
